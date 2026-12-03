@@ -14,44 +14,13 @@ class RemotiveService
     private const CACHE_TTL = 21600;
 
     /**
-     * Ambil lowongan magang dari Remotive dan ubah ke format aplikasi.
+     * Ambil lowongan magang dari cache lokal Remotive (tanpa blocking HTTP eksternal).
      */
     public function internships(): array
     {
         $cached = Cache::get(self::CACHE_KEY);
-        if ($cached !== null) {
-            return $cached;
-        }
 
-        try {
-            $verify = filter_var(env('HTTP_VERIFY_SSL', true), FILTER_VALIDATE_BOOLEAN);
-
-            $response = Http::timeout(20)
-                ->withOptions(['verify' => $verify])
-                ->acceptJson()
-                ->get('https://remotive.com/api/remote-jobs', [
-                    'search' => 'intern',
-                    'limit'  => 80,
-                ]);
-
-            if (! $response->successful()) {
-                Log::warning('Remotive API gagal: HTTP ' . $response->status());
-                return [];
-            }
-
-            $jobs = collect($response->json('jobs', []))
-                ->map(fn ($j) => $this->normalize($j))
-                ->values()
-                ->all();
-
-            Cache::put(self::CACHE_KEY, $jobs, self::CACHE_TTL);
-
-            return $jobs;
-        } catch (\Throwable $e) {
-            // Jangan cache kegagalan agar request berikutnya mencoba lagi.
-            Log::warning('Remotive API error: ' . $e->getMessage());
-            return [];
-        }
+        return is_array($cached) ? $cached : [];
     }
 
     private function normalize(array $j): array

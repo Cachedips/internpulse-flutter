@@ -644,50 +644,13 @@ class AnalyticsController extends Controller
 
         $globalJobs = collect();
         try {
-            // 1. Cek cache terlebih dahulu agar respons instan (< 10ms)
+            // Gunakan cache lokal saja agar tidak pernah melakukan HTTP eksternal sinkron
             $cached = Cache::get('remotive_internships');
             if (is_array($cached) && ! empty($cached)) {
                 $globalJobs = collect($cached);
-            } else {
-                // 2. Jika cache belum ada, coba fetch cepat dengan timeout maks 5 detik & fallback []
-                $response = Http::withoutVerifying()
-                    ->timeout(5)
-                    ->connectTimeout(2)
-                    ->acceptJson()
-                    ->get('https://remotive.com/api/remote-jobs', [
-                        'search' => 'intern',
-                        'limit'  => 80,
-                    ]);
-
-                if ($response->successful()) {
-                    $rawJobs = $response->json('jobs', []);
-                    if (is_array($rawJobs) && ! empty($rawJobs)) {
-                        $mapped = collect($rawJobs)->map(function ($j) {
-                            $title  = (string) ($j['title'] ?? '-');
-                            $desc   = strip_tags((string) ($j['description'] ?? ''));
-                            $salary = trim((string) ($j['salary'] ?? ''));
-                            return [
-                                'id'               => 'remotive-' . ($j['id'] ?? Str::random(6)),
-                                'source'           => 'remotive',
-                                'company_name'     => $j['company_name'] ?? '-',
-                                'job_title'        => $title,
-                                'location'         => 'Remote',
-                                'major_category'   => 'Informatika/SI',
-                                'stipend_type'     => ! empty($salary) ? 'paid' : 'unpaid',
-                                'salary_range'     => $salary !== '' ? $salary : null,
-                                'job_requirements' => Str::limit($desc, 3000),
-                                'job_url'          => $j['url'] ?? null,
-                            ];
-                        })->values()->all();
-
-                        Cache::put('remotive_internships', $mapped, 21600);
-                        $globalJobs = collect($mapped);
-                    }
-                }
             }
         } catch (\Throwable $e) {
-            // Fallback aman jika external API timeout atau unreachable
-            Log::warning('Analytics remotive fetch timeout/error, fallback empty: ' . $e->getMessage());
+            Log::warning('Analytics cache read error, fallback empty: ' . $e->getMessage());
             $globalJobs = collect();
         }
 
@@ -877,12 +840,11 @@ class AnalyticsController extends Controller
     }
 
     /**
-     * Memperkaya rekomendasi dengan penjelasan alasan personal (reason) berbahasa Indonesia.
+     * Memperkaya rekomendasi dengan penjelasan alasan personal (reason) berbahasa Indonesia secara instan (tanpa HTTP eksternal).
      */
     private function enrichRecommendationsWithReasons(array $jobs, array $userSkills, string $userMajor): array
     {
-        // 1. Alasan default berkualitas tinggi (fallback lokal instan)
-        $fallbackEnriched = [];
+        $enriched = [];
         foreach ($jobs as $job) {
             $pct        = $job['match_percentage'];
             $title      = $job['job_title'];
@@ -902,50 +864,10 @@ class AnalyticsController extends Controller
 
             $job['reason'] = $reason;
             unset($job['raw_score']);
-            $fallbackEnriched[] = $job;
+            $enriched[] = $job;
         }
 
-        // 2. Coba minta Gemini menyusun narasi yang lebih dinamis jika API aktif
-        try {
-            $promptData = [];
-            foreach ($jobs as $idx => $j) {
-                $promptData[] = [
-                    'index'          => $idx,
-                    'job_title'      => $j['job_title'],
-                    'company_name'   => $j['company_name'],
-                    'matched_skills' => $j['matched_skills'],
-                    'missing_skills' => $j['missing_skills'],
-                    'percentage'     => $j['match_percentage'],
-                ];
-            }
-
-            $prompt = "Berikut adalah daftar kesesuaian lowongan magang untuk user (Jurusan: {$userMajor}, Skill user: " . implode(', ', array_slice($userSkills, 0, 10)) . "):\n"
-                . json_encode($promptData, JSON_UNESCAPED_UNICODE) . "\n\n"
-                . "Buatkan alasan personal rekomendasi berbahasa Indonesia yang meyakinkan (2-3 kalimat per lowongan). Sebutkan secara spesifik skill yang sudah dimiliki user yang cocok, serta 1-2 skill tambahan untuk memperkuat peluang diterima.\n"
-                . "Kembalikan HANYA JSON array dengan struktur: [{\"index\": 0, \"reason\": \"...\"}, ...]";
-
-            $res = $this->callGeminiDirectJson(
-                'Kamu adalah Senior Career Coach dan HR Specialist profesional.',
-                $prompt
-            );
-
-            if (is_array($res)) {
-                $items = isset($res['data']) && is_array($res['data']) ? $res['data'] : $res;
-                foreach ($items as $item) {
-                    if (isset($item['index'], $item['reason']) && isset($fallbackEnriched[$item['index']])) {
-                        $reasonText = trim((string) $item['reason']);
-                        if (mb_strlen($reasonText) > 20) {
-                            $fallbackEnriched[$item['index']]['reason'] = $reasonText;
-                        }
-                    }
-                }
-            }
-        } catch (\Throwable $e) {
-            // Log & gunakan fallback lokal tanpa mengganggu respons
-            Log::info('Gemini recommendations reason skipped/fallback: ' . $e->getMessage());
-        }
-
-        return $fallbackEnriched;
+        return $enriched;
     }
 
     /**
@@ -1034,10 +956,10 @@ class AnalyticsController extends Controller
     }
 
     /**
-     * Panggilan ke GeminiService dengan parameter string tunggal.
+     * Panggilan ke GeminiService dengan parameter string tunggal (timeout ketat 12 detik).
      */
     private function callGeminiDirectJson(string $system, string $prompt): array
     {
-        return $this->gemini->jsonWithParts($system, [['text' => $prompt]], 0.2, 60);
+        return $this->gemini->jsonWithParts($system, [['text' => $prompt]], 0.2, 12);
     }
 }

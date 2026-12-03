@@ -41,8 +41,9 @@ class ApiService {
   static const String _tokenKey = 'auth_token';
   static const Duration _timeout = Duration(seconds: 30);
   static const Duration _aiTimeout = Duration(
-    seconds: 90,
-  ); // Gemini bisa lambat
+    seconds: 45,
+  ); // Batas aman untuk fitur AI & upload/analisis CV
+  static const Duration _cvTimeout = Duration(seconds: 45);
 
   String? _token;
 
@@ -139,22 +140,21 @@ class ApiService {
     bool isAi = false,
     Duration? timeout,
   }) async {
+    final effectiveTimeout = timeout ?? (isAi ? _aiTimeout : _timeout);
     try {
-      final response = await request().timeout(
-        timeout ?? (isAi ? _aiTimeout : _timeout),
-      );
+      final response = await request().timeout(effectiveTimeout);
       return _handleResponse(response);
     } on SocketException catch (e) {
       throw ApiException(
-        'Tidak dapat terhubung ke server ($baseUrl). Pastikan backend Laravel menyala (php artisan serve). Detail: ${e.message}',
+        'Server backend tidak dapat dijangkau ($baseUrl). Pastikan backend Laravel sudah dinyalakan (start-backend.bat / php artisan serve). Detail: ${e.message}',
       );
     } on http.ClientException catch (e) {
       throw ApiException(
-        'Tidak dapat terhubung ke server ($baseUrl). Pastikan backend Laravel menyala. Detail: ${e.message}',
+        'Koneksi ke server ($baseUrl) gagal. Pastikan backend Laravel sedang menyala. Detail: ${e.message}',
       );
     } on TimeoutException {
       throw ApiException(
-        'Koneksi timeout ke $baseUrl. Coba lagi beberapa saat.',
+        'Request timeout setelah ${effectiveTimeout.inSeconds} detik ke $baseUrl. Server sedang sibuk atau lambat merespons, silakan coba lagi.',
       );
     } on FormatException {
       throw ApiException('Respon server tidak valid.');
@@ -169,23 +169,22 @@ class ApiService {
     bool isAi = false,
     Duration? timeout,
   }) async {
+    final effectiveTimeout = timeout ?? (isAi ? _aiTimeout : _timeout);
     try {
-      final streamed = await request().timeout(
-        timeout ?? (isAi ? _aiTimeout : _timeout),
-      );
+      final streamed = await request().timeout(effectiveTimeout);
       final response = await http.Response.fromStream(streamed);
       return _handleResponse(response);
     } on SocketException catch (e) {
       throw ApiException(
-        'Tidak dapat terhubung ke server ($baseUrl). Pastikan backend Laravel menyala (php artisan serve). Detail: ${e.message}',
+        'Server backend tidak dapat dijangkau ($baseUrl). Pastikan backend Laravel sudah dinyalakan (start-backend.bat / php artisan serve). Detail: ${e.message}',
       );
     } on http.ClientException catch (e) {
       throw ApiException(
-        'Tidak dapat terhubung ke server ($baseUrl). Detail: ${e.message}',
+        'Koneksi ke server ($baseUrl) gagal. Pastikan backend Laravel sedang menyala. Detail: ${e.message}',
       );
     } on TimeoutException {
       throw ApiException(
-        'Koneksi timeout ke $baseUrl. Coba lagi beberapa saat.',
+        'Request timeout setelah ${effectiveTimeout.inSeconds} detik ke $baseUrl. Server sedang sibuk atau lambat merespons, silakan coba lagi.',
       );
     } on FormatException {
       throw ApiException('Respon server tidak valid.');
@@ -389,19 +388,19 @@ class ApiService {
         return await _sendStreamed(
           () => request.send(),
           isAi: true,
-          timeout: const Duration(seconds: 45),
-        ).timeout(const Duration(seconds: 45));
+          timeout: _cvTimeout,
+        );
       } else {
         return await post(
           '/profile/extract-cv',
           body: {'cv_text': cvText ?? ''},
           isAi: true,
-          timeout: const Duration(seconds: 45),
-        ).timeout(const Duration(seconds: 45));
+          timeout: _cvTimeout,
+        );
       }
     } on TimeoutException {
       throw ApiException(
-        'Koneksi timeout ke $baseUrl. Coba lagi beberapa saat.',
+        'Analisis CV timeout setelah ${_cvTimeout.inSeconds} detik ke $baseUrl. Coba lagi beberapa saat.',
       );
     }
   }

@@ -16,6 +16,12 @@ if %ERRORLEVEL% neq 0 (
     timeout /t 3 /nobreak >nul
 )
 
+echo [InternPulse] Memeriksa dan menutup proses php.exe lama di port 8000...
+for /f "tokens=5" %%a in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENING"') do (
+    echo [InternPulse] Menghentikan proses lama pada port 8000 (PID: %%a)...
+    taskkill /F /PID %%a >nul 2>&1
+)
+
 echo [InternPulse] Menjalankan Database Seeder (CustomJobSeeder)...
 "%PHP_BIN%" -d disable_functions="" artisan db:seed --class=CustomJobSeeder --force
 

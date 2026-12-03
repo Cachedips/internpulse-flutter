@@ -30,7 +30,7 @@ class GeminiService
     }
 
     /** Jawaban terstruktur (JSON) dengan input parts (teks atau inlineData PDF) -> array. */
-    public function jsonWithParts(string $system, array $parts, float $temperature = 0.3, int $timeout = 60): array
+    public function jsonWithParts(string $system, array $parts, float $temperature = 0.3, int $timeout = 12): array
     {
         $raw = $this->callWithParts($system, $parts, [
             'temperature'      => $temperature,
@@ -45,8 +45,9 @@ class GeminiService
         return $this->callWithParts($system, [['text' => $prompt]], $config);
     }
 
-    public function callWithParts(string $system, array $parts, array $config, int $timeout = 60): string
+    public function callWithParts(string $system, array $parts, array $config, int $timeout = 12): string
     {
+        $timeout = max(1, min($timeout, 12));
         $key = (string) env('GEMINI_API_KEY', '');
         if ($key === '') {
             throw new GeminiException('GEMINI_API_KEY belum diisi di file .env backend.');
@@ -74,6 +75,7 @@ class GeminiService
                             CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                         ],
                     ])
+                    ->connectTimeout(5)
                     ->timeout($timeout)
                     ->withHeaders(['x-goog-api-key' => $key])
                     ->acceptJson()
@@ -91,11 +93,8 @@ class GeminiService
                 continue;
             }
 
-            // 503 = server sibuk, coba sekali lagi.
-            if ($response->status() !== 503 || $attempt === 2) {
-                break;
-            }
-            usleep(1500000);
+            // Fail-fast pada 429/503 atau error lainnya agar fallback lokal langsung berjalan tanpa menunggu lama.
+            break;
         }
 
         if (! $response->successful()) {
@@ -231,7 +230,7 @@ class GeminiService
             ],
         ];
 
-        return $this->jsonWithParts($system, $parts, 0.2, 60);
+        return $this->jsonWithParts($system, $parts, 0.2, 12);
     }
 
     /**

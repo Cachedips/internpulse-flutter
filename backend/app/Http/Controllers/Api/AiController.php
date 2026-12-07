@@ -8,6 +8,8 @@ use App\Services\GeminiException;
 use App\Services\GeminiService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 class AiController extends Controller
@@ -119,15 +121,30 @@ class AiController extends Controller
             . "recommendations = 3-5 tindakan konkret berikutnya. "
             . "Jika datanya masih sedikit, katakan dengan jujur bahwa sampelnya kecil dan jangan membuat klaim berlebihan.";
 
-        return $this->guard(function () use ($prompt, $stats) {
+        try {
             $json = $this->gemini->json(self::SYSTEM, $prompt);
 
+            $strategy = trim((string) ($json['strategy'] ?? ''));
+            $recommendations = $this->toList($json['recommendations'] ?? []);
+
+            if ($strategy === '' || empty($recommendations)) {
+                return response()->json([
+                    'data' => $this->fallbackInsights($user, $trackers, $stats),
+                ], 200);
+            }
+
             return response()->json(['data' => [
-                'strategy'        => (string) ($json['strategy'] ?? ''),
-                'recommendations' => $this->toList($json['recommendations'] ?? []),
+                'strategy'        => $strategy,
+                'recommendations' => $recommendations,
                 'stats'           => $stats,
-            ]]);
-        });
+            ]], 200);
+        } catch (\Throwable $e) {
+            Log::warning('Gemini insights gagal atau timeout: ' . $e->getMessage() . '. Menjalankan fallback lokal.');
+
+            return response()->json([
+                'data' => $this->fallbackInsights($user, $trackers, $stats),
+            ], 200);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -266,5 +283,66 @@ class AiController extends Controller
     private function isIndonesian(ApplicationTracker $t): bool
     {
         return (bool) preg_match('/surabaya|jakarta|bandung|yogyakarta|malang|semarang|indonesia/i', (string) $t->location);
+    }
+
+    /**
+     * Fallback lokal analisis strategi karir berbasis statistik lamaran user
+     * saat Gemini API tidak terjangkau, timeout, atau terkena rate limit (429).
+     */
+    private function fallbackInsights(mixed $user, Collection $trackers, array $stats): array
+    {
+        $total     = (int) ($stats['total'] ?? 0);
+        $saved     = (int) ($stats['saved'] ?? 0);
+        $applied   = (int) ($stats['applied'] ?? 0);
+        $interview = (int) ($stats['interview'] ?? 0);
+        $accepted  = (int) ($stats['accepted'] ?? 0);
+        $rejected  = (int) ($stats['rejected'] ?? 0);
+        $rate      = (float) ($stats['conversion_rate'] ?? 0.0);
+
+        $major = trim((string) ($user->major ?? ''));
+        $majorLabel = $major !== '' ? "jurusan {$major}" : 'profil keahlian Anda';
+
+        $paidCount   = $trackers->where('stipend_type', 'paid')->count();
+        $remoteCount = $trackers->filter(fn (ApplicationTracker $t) => str_contains(mb_strtolower((string) $t->location), 'remote'))->count();
+
+        $strategyParts = [];
+        $strategyParts[] = "Dari total {$total} lamaran yang tercatat ({$saved} tersimpan, {$applied} dilamar, {$interview} interview, dan {$accepted} diterima), tingkat konversi lamaran Anda saat ini berada di angka {$rate}%.";
+
+        if ($accepted > 0) {
+            $strategyParts[] = "Pencapaian {$accepted} penerimaan menunjukkan kesesuaian yang baik antara {$majorLabel} dan posisi yang ditargetkan.";
+        } elseif ($interview > 0) {
+            $strategyParts[] = "Anda sudah berhasil masuk ke tahap interview pada {$interview} posisi, menandakan CV dan profil awal Anda kompetitif.";
+        } elseif ($applied > 0) {
+            $strategyParts[] = "Sebanyak {$applied} lamaran sedang dalam proses peninjauan dengan {$paidCount} di antaranya merupakan posisi berbayar (paid) dan {$remoteCount} bertipe remote.";
+        } else {
+            $strategyParts[] = "Seluruh {$saved} posisi masih berada pada daftar tersimpan (wishlist) dan belum dikirimkan ke perusahaan.";
+        }
+
+        if ($rejected > 0) {
+            $strategyParts[] = "Evaluasi {$rejected} lamaran yang ditolak dengan membandingkan kecocokan skill pada deskripsi lowongan akan membantu meningkatkan peluang lolos seleksi berikutnya.";
+        } else {
+            $strategyParts[] = "Jaga konsistensi pengiriman lamaran terarah sambil memprioritaskan posisi dengan tingkat kecocokan skill tertinggi.";
+        }
+
+        $recommendations = [];
+        if ($saved > 0) {
+            $recommendations[] = "Segera kirim lamaran untuk {$saved} posisi yang masih berstatus Tersimpan dengan menyesuaikan CV pada kata kunci persyaratan masing-masing perusahaan.";
+        }
+        if ($applied > 0) {
+            $recommendations[] = "Kirim pesan follow-up yang sopan (Email/LinkedIn) untuk {$applied} lamaran berstatus Dilamar yang sudah menunggu lebih dari 5–7 hari kerja.";
+        }
+        if ($interview > 0) {
+            $recommendations[] = "Fokus berlatih simulasi tanya-jawab wawancara teknis dan behavioral untuk memaksimalkan peluang konversi pada {$interview} tahap interview aktif.";
+        }
+        if ($applied + $interview < 3) {
+            $recommendations[] = "Perluas target lamaran secara terukur (minimal 5–8 posisi relevan di {$majorLabel}) melalui halaman Lowongan Magang dan Analytics.";
+        }
+        $recommendations[] = "Gunakan fitur Skill Gap & AI CV Analyzer untuk melengkapi keahlian yang masih kurang sebelum melamar posisi prioritas berikutnya.";
+
+        return [
+            'strategy'        => implode(' ', $strategyParts),
+            'recommendations' => array_slice(array_values(array_unique($recommendations)), 0, 4),
+            'stats'           => $stats,
+        ];
     }
 }

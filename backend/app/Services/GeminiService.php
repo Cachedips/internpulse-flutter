@@ -71,7 +71,8 @@ class GeminiService
             try {
                 $response = Http::withoutVerifying()
                     ->withOptions([
-                        'curl' => [
+                        'verify' => false,
+                        'curl'   => [
                             CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                         ],
                     ])
